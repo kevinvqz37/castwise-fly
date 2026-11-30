@@ -3473,7 +3473,7 @@ function ARCameraView({ userLocation, spots, lang, onClose, weather }) {
   );
 }
 
-function MapView({ selectedFish, lang, userLocation, onOpenLocalAI, activeUsers = [], locationSharing, setLocationSharing, weather, tideData, incrementAiUsage = async () => true }) {
+function MapView({ selectedFish, lang, userLocation, onOpenLocalAI, activeUsers = [], locationSharing, setLocationSharing, signedIn = true, weather, tideData, incrementAiUsage = async () => true }) {
   const [activeSpot, setActiveSpot] = useState(null);
   const [regionFilter, setRegionFilter] = useState("kyushu");
   // Deep link from /spots pages (/?spot=<id>)
@@ -3544,7 +3544,12 @@ function MapView({ selectedFish, lang, userLocation, onOpenLocalAI, activeUsers 
         </div>
       )}
 
-      {/* Location sharing toggle */}
+      {/* Location sharing toggle (signed-in only) */}
+      {!signedIn && (
+        <div style={{ background: "#f5f0e8", border: "1px solid #d4cfc4", borderRadius: 10, padding: "8px 12px", marginBottom: 8, fontSize: "0.82rem", color: "#7a7a6a" }}>
+          📍 {lang === "ja" ? "ログインすると位置情報を共有してマップに参加できます" : lang === "es" ? "Inicia sesión para compartir tu ubicación en el mapa" : "Sign in to share your location on the map"}
+        </div>
+      )}
       {setLocationSharing && (
         <div style={{ display: "flex", alignItems: "center", gap: 8, background: locationSharing ? "#e0f2f2" : "#f5f0e8", border: `1px solid ${locationSharing ? "#74c69d" : "#d4cfc4"}`, borderRadius: 10, padding: "8px 12px", marginBottom: 8 }}>
           <span style={{ flex: 1, fontSize: "0.82rem", color: locationSharing ? "#1a1a14" : "#7a7a6a" }}>
@@ -4170,8 +4175,8 @@ export default function CastWiseJapan() {
   const [journalOpen, setJournalOpen] = useState(false);
   const [journalEntry, setJournalEntry] = useState({ title: "", notes: "", weather: "", water: "", flies: "", rating: 3 });
   const [locationSharing, setLocationSharing] = useLocalStorage("mabo_sharing", false);
-  const userId = useRef(getOrCreateUserId()).current;
-  const activeUsers = useActiveUsers(db, userLocation, locationSharing, userId);
+  // Only signed-in anglers appear on the live map, under their own login id (Firestore rules enforce it).
+  const activeUsers = useActiveUsers(db, userLocation, locationSharing && !!user, user?.uid || null);
   const [fishIDResult, setFishIDResult] = useState(null);
   const [fishIDLoading, setFishIDLoading] = useState(false);
   const [editCatchId, setEditCatchId] = useState(null);     // catch whose species is being corrected
@@ -5100,7 +5105,7 @@ If this is NOT a fish or the image is unclear, return:
         )}
 
         {/* ── MAP ── */}
-        {tab === "Map" && <MapView selectedFish={null} lang={lang} userLocation={userLocation} onOpenLocalAI={() => setShowLocalAI(true)} activeUsers={activeUsers} locationSharing={locationSharing} setLocationSharing={setLocationSharing} weather={WEATHER} tideData={tideData} incrementAiUsage={incrementAiUsage} />}
+        {tab === "Map" && <MapView selectedFish={null} lang={lang} userLocation={userLocation} onOpenLocalAI={() => setShowLocalAI(true)} activeUsers={activeUsers} locationSharing={locationSharing && !!user} setLocationSharing={user ? setLocationSharing : null} signedIn={!!user} weather={WEATHER} tideData={tideData} incrementAiUsage={incrementAiUsage} />}
 
         {/* ── WEATHER ── */}
         {tab === "Owner" && isOwner(user) && <Suspense fallback={<div style={{ padding: 24 }}>…</div>}><OwnerDashboard lang={lang} /></Suspense>}

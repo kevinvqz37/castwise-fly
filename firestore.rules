@@ -81,14 +81,16 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Live anglers map — location is rounded to ~1 km by the app; each doc is one device.
+    // Live anglers map — location is rounded to ~1 km by the app. One doc per signed-in angler,
+    // keyed by their login id: nobody can post or remove a dot for someone else.
     match /activeUsers/{id} {
       allow read: if true;
-      allow create, update: if request.resource.data.keys().hasOnly(['lat', 'lng', 'display', 'updatedAt', 'userId'])
+      allow create, update: if request.auth != null && request.auth.uid == id
+        && request.resource.data.keys().hasOnly(['lat', 'lng', 'display', 'updatedAt', 'userId'])
         && request.resource.data.userId == id
         && request.resource.data.lat is number && request.resource.data.lng is number
         && str(request.resource.data.get('display', null), 80);
-      allow delete: if true;
+      allow delete: if request.auth != null && request.auth.uid == id;
     }
   }
 }
