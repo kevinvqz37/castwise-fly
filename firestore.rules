@@ -30,6 +30,9 @@ service cloud.firestore {
     // species name can be corrected — and only by the owner when the post has an owner.
     function str(v, n) { return v == null || (v is string && v.size() <= n); }
     function num(v) { return v == null || v is number; }
+    // A photo link must point into this project's own Storage bucket.
+    function photoUrl(v) { return v == null || (v is string && v.size() <= 600
+      && v.matches('^https://firebasestorage[.]googleapis[.]com/v0/b/castwise-fly[.]firebasestorage[.]app/o/.*')); }
     // Public posts may only carry a location rounded to 2 decimals (~1 km), never the exact GPS fix.
     function coarse(v) { return v == null || (v is number && math.abs(v * 100 - math.round(v * 100)) < 0.000001); }
     match /catches/{id} {
@@ -41,6 +44,8 @@ service cloud.firestore {
         && str(request.resource.data.get('notes', null), 2000)
         && str(request.resource.data.get('weight', null), 40)
         && coarse(request.resource.data.get('lat', null)) && coarse(request.resource.data.get('lng', null))
+        && photoUrl(request.resource.data.get('photoURL', null))
+        && str(request.resource.data.get('photoBase64', null), 400000)
         && request.resource.data.get('likes', 0) == 0
         && request.resource.data.get('rating', 0) == 0
         && request.resource.data.get('comments', []).size() == 0
@@ -60,7 +65,7 @@ service cloud.firestore {
       allow read: if true;
       allow create: if request.auth != null
         && request.resource.data.keys().hasOnly(['tournamentId', 'userId', 'userName', 'avatar', 'species',
-             'weight', 'weightNum', 'photoBase64', 'createdAt', 'submittedAt'])
+             'weight', 'weightNum', 'photoURL', 'photoBase64', 'createdAt', 'submittedAt'])
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.tournamentId is string && request.resource.data.tournamentId.size() <= 60
         && str(request.resource.data.get('userName', null), 60)
@@ -69,7 +74,9 @@ service cloud.firestore {
         && request.resource.data.weight is string && request.resource.data.weight.size() <= 40
         && request.resource.data.weightNum is number
         && request.resource.data.weightNum > 0 && request.resource.data.weightNum <= 500
-        && request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000
+        && photoUrl(request.resource.data.get('photoURL', null))
+        && str(request.resource.data.get('photoBase64', null), 600000)
+        && (request.resource.data.get('photoURL', null) != null || request.resource.data.get('photoBase64', null) != null)
         && request.resource.data.submittedAt == request.time;
     }
     // Anti-cheat GPS for each entry — private to the angler; the server reads it with the admin SDK.

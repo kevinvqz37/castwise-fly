@@ -75,6 +75,23 @@ const firebaseApp = initializeApp(firebaseConfig);
 const db = getFirestore(firebaseApp);
 const auth = getAuth(firebaseApp);
 
+// Puts a photo (JPEG data URL) in Firebase Storage and returns its download URL, or null when
+// that fails (Storage not enabled, signed out, offline...) so the caller can fall back to
+// embedding the photo in the Firestore doc as before. Photos used to be embedded always, which
+// made the community feed download ~5–10 MB. firebase/storage loads only when first needed.
+async function uploadPhoto(dataUrl, path) {
+  if (!dataUrl || !auth.currentUser) return null;
+  try {
+    const { getStorage, ref, uploadString, getDownloadURL } = await import("firebase/storage");
+    const r = ref(getStorage(firebaseApp), path);
+    await uploadString(r, dataUrl, "data_url", { contentType: "image/jpeg", cacheControl: "public, max-age=31536000, immutable" });
+    return await getDownloadURL(r);
+  } catch (e) {
+    console.warn("Photo upload failed, embedding instead:", e?.code || e?.message);
+    return null;
+  }
+}
+
 // Auth header for /api/claude (server enforces daily AI quota per account)
 async function claudeHeaders() {
   const h = { "Content-Type": "application/json" };
@@ -1337,6 +1354,7 @@ function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember
         setSubmitting(false);
         return;
       }
+      const tourneyPhotoURL = await uploadPhoto(tourneyPhoto, `tournaments/${activeTournament.id}/${user.uid}/${Date.now()}.jpg`);
       // The public leaderboard doc carries no location. The anti-cheat GPS check goes in a
       // separate doc only the angler (and the server) can read.
       const subRef = await addDoc(collection(db, "tournamentSubmissions"), {
@@ -1347,7 +1365,7 @@ function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember
         species: submitSpecies,
         weight: submitWeight,
         weightNum,
-        photoBase64: tourneyPhoto,
+        ...(tourneyPhotoURL ? { photoURL: tourneyPhotoURL } : { photoBase64: tourneyPhoto }),
         createdAt: Date.now(),
         submittedAt: serverTimestamp(),
       });
@@ -4719,7 +4737,7 @@ If this is NOT a fish or the image is unclear, return:
     setCatches(p => [entry, ...p]);
 
     // Upload photo to Firebase Storage if present, then save to Firestore
-    async function saveToFirestore(photoURL = null) {
+    async function saveToFirestore(photoURL = null, photoBase64 = null) {
       const firestoreEntry = {
         id: entry.id,
         fish: entry.fish,
@@ -4737,10 +4755,10 @@ If this is NOT a fish or the image is unclear, return:
         likes: 0,
         comments: [],
         rating: 0,
-        verified: !!photoURL,
+        verified: !!(photoURL || photoBase64),
         createdAt: now,
-        photoURL: null,
-        photoBase64: photoURL || null,
+        photoURL: photoURL || null,
+        photoBase64: photoURL ? null : photoBase64 || null,
         // Save GPS if user opted in to sharing
         // Public post: rounded to ~1 km (the rules reject anything finer) so a catch never
         // pins down someone's home or exact spot.
@@ -4756,8 +4774,9 @@ If this is NOT a fish or the image is unclear, return:
       }
     }
 
-    // Skip Storage entirely — embed base64 directly in Firestore
-    await saveToFirestore(newCatch.photo || null);
+    // Photo goes to Storage when signed in; otherwise (or if the upload fails) it's embedded.
+    const photoURL = user ? await uploadPhoto(newCatch.photo, `catches/${user.uid}/${now}.jpg`) : null;
+    await saveToFirestore(photoURL, newCatch.photo || null);
 
     setNewCatch({ fish: "", weight: "", location: "", notes: "", photo: null, method: "lure" });
     setPhotoPreview(null);
