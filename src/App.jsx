@@ -1212,6 +1212,16 @@ TOURNAMENTS.forEach(t => { t.status = tournamentStatus(t); });
 // (and switch firestore.rules back to isPro() for tournamentSubmissions/tournamentVerifications).
 const FREE_TOURNAMENT_ENTRY = true;
 
+// "0.8kg" → 0.8, "800g" → 0.8, "2lb" → 0.91. Plain numbers are taken as kg.
+// (Before, "800g" was ranked as 800 kg.)
+function parseWeightKg(text) {
+  const t = String(text || "").toLowerCase().replace(/,/g, ".");
+  const n = parseFloat(t.replace(/[^0-9.]/g, ""));
+  if (!Number.isFinite(n)) return 0;
+  const kg = /kg|キロ/.test(t) ? n : /lb|pound|ポンド/.test(t) ? n * 0.4536 : /g|グラム/.test(t) ? n / 1000 : n;
+  return Math.round(kg * 1000) / 1000;
+}
+
 function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember = false, onUpgrade }) {
   const isPro = isProMember || FREE_TOURNAMENT_ENTRY;
   const [activeTournament, setActiveTournament] = useState(null);
@@ -1321,7 +1331,12 @@ function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember
     if (!photoCheck?.ok) { alert(lang === "ja" ? "写真の確認が完了していません" : lang === "es" ? "La foto no pasó la verificación" : "Photo hasn't passed verification"); return; }
     setSubmitting(true);
     try {
-      const weightNum = parseFloat(submitWeight.replace(/[^0-9.]/g, "")) || 0;
+      const weightNum = parseWeightKg(submitWeight);
+      if (!(weightNum > 0 && weightNum <= 500)) {
+        alert(lang === "ja" ? "重量を正しく入力してください（例：0.8kg、800g）" : lang === "es" ? "Escribe un peso válido (ej. 0.8kg, 800g)" : "Enter a valid weight (e.g. 0.8kg, 800g, 2lb)");
+        setSubmitting(false);
+        return;
+      }
       // The public leaderboard doc carries no location. The anti-cheat GPS check goes in a
       // separate doc only the angler (and the server) can read.
       const subRef = await addDoc(collection(db, "tournamentSubmissions"), {
@@ -1335,7 +1350,6 @@ function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember
         photoBase64: tourneyPhoto,
         createdAt: Date.now(),
         submittedAt: serverTimestamp(),
-        verified: true,
       });
       await setDoc(doc(db, "tournamentVerifications", subRef.id), {
         submissionId: subRef.id, tournamentId: activeTournament.id, userId: user.uid, createdAt: Date.now(),
@@ -4728,8 +4742,10 @@ If this is NOT a fish or the image is unclear, return:
         photoURL: null,
         photoBase64: photoURL || null,
         // Save GPS if user opted in to sharing
-        lat: (locationSharing && userLocation) ? userLocation.lat : null,
-        lng: (locationSharing && userLocation) ? userLocation.lng : null,
+        // Public post: rounded to ~1 km (the rules reject anything finer) so a catch never
+        // pins down someone's home or exact spot.
+        lat: (locationSharing && userLocation) ? Math.round(userLocation.lat * 100) / 100 : null,
+        lng: (locationSharing && userLocation) ? Math.round(userLocation.lng * 100) / 100 : null,
         locationDisplay: (locationSharing && userLocation) ? userLocation.display : null,
       };
       try {
