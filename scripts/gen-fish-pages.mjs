@@ -53,7 +53,7 @@ ${(alts || []).map(a => `<link rel="alternate" hreflang="${a.l}" href="${a.u}">`
 <link rel="icon" href="/favicon.ico"><meta name="theme-color" content="#0a2837"><style>${css}</style>
 ${ld ? `<script type="application/ld+json">${JSON.stringify(ld)}</script>` : ""}</head>
 <body><header><a href="/">${CHROME[lang].home}</a>${CHROME[lang].nav.map(([h, n]) => `<span style="opacity:.7">/</span><a href="${h}" style="color:#fff">${n}</a>`).join("")}</header>
-<main>${body}</main><footer><a href="/">${CHROME[lang].open}</a> · <a href="/legal.html">${CHROME[lang].legal}</a><br>© Shigematsu Tech</footer></body></html>`;
+<main>${body}</main><footer><a href="/">${CHROME[lang].open}</a> · <a href="/legal">${CHROME[lang].legal}</a><br>© Shigematsu Tech</footer></body></html>`;
 
 const out = "dist/zukan";
 fs.mkdirSync(out, { recursive: true });
@@ -273,7 +273,7 @@ ${rest.length ? `<h2>${mj}に狙えるそのほかの魚</h2>${rest.map(({ f, ti
 const today = new Date().toISOString().slice(0, 10);
 const urls = [`${SITE}/`, `${SITE}/zukan/`, ...FISH.map(f => `${SITE}/zukan/${slug(f)}`),
   `${SITE}/spots/`, ...Object.keys(prefGroups).map(p => `${SITE}/spots/${p}`), ...SPOTS.filter(x => x.name).map(sp => `${SITE}/spots/${spotSlug(sp)}`),
-  ...Array.from({ length: 12 }, (_, i) => `${SITE}/tsuki/${i + 1}`), `${SITE}/legal.html`,
+  ...Array.from({ length: 12 }, (_, i) => `${SITE}/tsuki/${i + 1}`), `${SITE}/legal`,
   ...(globalThis.__ES_URLS || []), ...(globalThis.__ES_FISH_URLS || [])];
 fs.writeFileSync("dist/sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map(u => `  <url><loc>${u}</loc><lastmod>${today}</lastmod></url>`).join("\n")}\n</urlset>\n`);
 console.log(`pages: ${FISH.length} species, ${SPOTS.length} spots, ${Object.keys(prefGroups).length} areas, 12 months, ${(globalThis.__ES_URLS || []).length + (globalThis.__ES_FISH_URLS || []).length} es — sitemap ${urls.length} urls`);
