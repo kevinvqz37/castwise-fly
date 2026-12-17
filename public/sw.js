@@ -1,6 +1,6 @@
 // Service Worker — 釣りナビ PRO offline support
 // Network-first for pages (so new deploys show up immediately), cache-first for hashed build assets.
-const CACHE = "castwise-v4";
+const CACHE = "castwise-v5";
 const PRECACHE = ["/", "/index.html"];
 
 self.addEventListener("install", e => {
@@ -33,11 +33,28 @@ self.addEventListener("fetch", e => {
     return;
   }
 
-  // Hashed build assets, images, fonts: cache first
+  // Hashed build assets (/assets/name-HASH.js) never change: cache first.
+  if (url.pathname.startsWith("/assets/")) {
+    e.respondWith(
+      caches.match(req).then(cached => cached || fetch(req).then(res => {
+        if (res.ok) { const clone = res.clone(); caches.open(CACHE).then(c => c.put(req, clone)); }
+        return res;
+      }))
+    );
+    return;
+  }
+
+  // Everything else (sprites, icons, fish pages' images...) keeps its name across deploys:
+  // serve the cached copy instantly but refresh it in the background, so an updated image
+  // reaches users on their next visit instead of never (cache-first used to pin old copies).
   e.respondWith(
-    caches.match(req).then(cached => cached || fetch(req).then(res => {
-      if (res.ok) { const clone = res.clone(); caches.open(CACHE).then(c => c.put(req, clone)); }
-      return res;
+    caches.open(CACHE).then(c => c.match(req).then(cached => {
+      const fresh = fetch(req).then(res => {
+        if (res.ok) c.put(req, res.clone());
+        return res;
+      });
+      if (cached) { e.waitUntil(fresh.catch(() => {})); return cached; }
+      return fresh;
     }))
   );
 });
