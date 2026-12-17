@@ -30,6 +30,8 @@ service cloud.firestore {
     // species name can be corrected — and only by the owner when the post has an owner.
     function str(v, n) { return v == null || (v is string && v.size() <= n); }
     function num(v) { return v == null || v is number; }
+    // Public posts may only carry a location rounded to 2 decimals (~1 km), never the exact GPS fix.
+    function coarse(v) { return v == null || (v is number && math.abs(v * 100 - math.round(v * 100)) < 0.000001); }
     match /catches/{id} {
       allow read: if true;
       allow create: if request.resource.data.size() < 40
@@ -38,7 +40,7 @@ service cloud.firestore {
         && str(request.resource.data.get('location', null), 200)
         && str(request.resource.data.get('notes', null), 2000)
         && str(request.resource.data.get('weight', null), 40)
-        && num(request.resource.data.get('lat', null)) && num(request.resource.data.get('lng', null))
+        && coarse(request.resource.data.get('lat', null)) && coarse(request.resource.data.get('lng', null))
         && request.resource.data.get('likes', 0) == 0
         && request.resource.data.get('rating', 0) == 0
         && request.resource.data.get('comments', []).size() == 0
@@ -51,15 +53,32 @@ service cloud.firestore {
     }
 
     // Tournament entries — open to any signed-in angler during the launch period (was: isPro() only)
+    // Only the fields the app writes, a sane weight (kg) and a server timestamp. In particular an
+    // entry can't arrive marked "verified" or with a made-up weight like 9999 to top the board.
+    // The weight itself is still self-reported: check the top entries' photo + GPS before prizes.
     match /tournamentSubmissions/{id} {
       allow read: if true;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid
-        && !request.resource.data.keys().hasAny(['verification', 'lat', 'lng', 'photoLat', 'photoLng', 'deviceLat', 'deviceLng']);
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['tournamentId', 'userId', 'userName', 'avatar', 'species',
+             'weight', 'weightNum', 'photoBase64', 'createdAt', 'submittedAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.tournamentId is string && request.resource.data.tournamentId.size() <= 60
+        && str(request.resource.data.get('userName', null), 60)
+        && str(request.resource.data.get('avatar', null), 16)
+        && request.resource.data.species is string && request.resource.data.species.size() > 0 && request.resource.data.species.size() <= 80
+        && request.resource.data.weight is string && request.resource.data.weight.size() <= 40
+        && request.resource.data.weightNum is number
+        && request.resource.data.weightNum > 0 && request.resource.data.weightNum <= 500
+        && request.resource.data.photoBase64 is string && request.resource.data.photoBase64.size() <= 600000
+        && request.resource.data.submittedAt == request.time;
     }
     // Anti-cheat GPS for each entry — private to the angler; the server reads it with the admin SDK.
+    // Filed under the entry's id, so it can only belong to an entry of the same angler.
     match /tournamentVerifications/{id} {
       allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid
+        && request.resource.data.submissionId == id
+        && get(/databases/$(database)/documents/tournamentSubmissions/$(id)).data.userId == request.auth.uid;
     }
 
     // Analytics counters — written by the app, read only by the server (admin SDK)
@@ -89,6 +108,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['lat', 'lng', 'display', 'updatedAt', 'userId'])
         && request.resource.data.userId == id
         && request.resource.data.lat is number && request.resource.data.lng is number
+        && coarse(request.resource.data.lat) && coarse(request.resource.data.lng)
         && str(request.resource.data.get('display', null), 80);
       allow delete: if request.auth != null && request.auth.uid == id;
     }
