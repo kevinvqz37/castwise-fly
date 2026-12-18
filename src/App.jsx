@@ -4698,6 +4698,13 @@ If this is NOT a fish or the image is unclear, return:
 
   async function submitCatch() {
     if (!newCatch.fish) return;
+    // Catches are saved to the community feed, which needs an account (stops anonymous spam).
+    // The form keeps what was typed, so they can submit again right after signing in.
+    if (!user) {
+      alert(lang === "ja" ? "釣果を記録するにはログインしてください（無料）" : lang === "es" ? "Inicia sesión para guardar tu captura (gratis)" : "Please log in to save your catch (it's free)");
+      setShowAuth(true);
+      return;
+    }
     const now = Date.now();
     // Conditions at the moment of logging (time, moon, weather; tide + water temp for sea fish).
     const loggedSpecies = makeSpeciesMatcher(FISH_DATA)(newCatch.fish);
@@ -4767,8 +4774,8 @@ If this is NOT a fish or the image is unclear, return:
       }
     }
 
-    // Photo goes to Storage when signed in; otherwise (or if the upload fails) it's embedded.
-    const photoURL = user ? await uploadPhoto(newCatch.photo, `catches/${user.uid}/${now}.jpg`) : null;
+    // Photo goes to Storage; if the upload fails (e.g. Storage not enabled) it's embedded instead.
+    const photoURL = await uploadPhoto(newCatch.photo, `catches/${user.uid}/${now}.jpg`);
     await saveToFirestore(photoURL, newCatch.photo || null);
 
     setNewCatch({ fish: "", weight: "", location: "", notes: "", photo: null, method: "lure" });
