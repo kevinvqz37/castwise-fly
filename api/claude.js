@@ -34,6 +34,8 @@ const ratelimit = new Ratelimit({
   analytics: false,
 });
 
+export const config = { maxDuration: 60 }; // photo ID can take longer than the 10s some plans default to
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -103,9 +105,15 @@ export default async function handler(req, res) {
   // Photo requests (fish ID) need a stronger vision model than the fast text default:
   // Haiku confuses look-alike species (ウグイ/ニゴイ, ヤマメ/バス). Text stays on Haiku.
   const hasImage = body.messages.some(m => Array.isArray(m.content) && m.content.some(c => c?.type === "image"));
+  const model = hasImage ? (process.env.CLAUDE_VISION_MODEL || "claude-sonnet-5-6") : (process.env.CLAUDE_MODEL || "claude-haiku-4-5");
+  // Claude 5.x models think before answering, and thinking counts toward max_tokens:
+  // keep it light and give it room on top of the answer the app asked for.
+  const thinks = /^claude-(sonnet|opus|haiku|fable)-5/.test(model);
+  const answerTokens = Math.min(Number(body.max_tokens) || 800, 1500);
   const safeBody = {
-    model: hasImage ? (process.env.CLAUDE_VISION_MODEL || "claude-sonnet-4-5") : (process.env.CLAUDE_MODEL || "claude-haiku-4-5"),
-    max_tokens: Math.min(Number(body.max_tokens) || 800, 1500),
+    model,
+    max_tokens: thinks ? answerTokens + 4000 : answerTokens,
+    ...(thinks ? { output_config: { effort: "low" } } : {}),
     messages: body.messages,
     ...(typeof body.system === "string" ? { system: body.system.slice(0, 4000) } : {}),
   };
@@ -122,6 +130,11 @@ export default async function handler(req, res) {
     });
 
     const data = await anthropicRes.json();
+    // Without this a retired model or bad key only shows up as "could not identify" in the app.
+    if (!anthropicRes.ok) console.error("Anthropic error", anthropicRes.status, model, JSON.stringify(data).slice(0, 300));
+    else if (data.stop_reason === "refusal" || data.stop_reason === "max_tokens") console.warn("Anthropic stop_reason", data.stop_reason, model);
+    // The app reads content[0].text, so send it only the text blocks (no thinking blocks).
+    if (Array.isArray(data.content)) data.content = data.content.filter((b) => b.type === "text");
     return res.status(anthropicRes.status).json(data);
   } catch (e) {
     console.error("Anthropic proxy error:", e?.message);
