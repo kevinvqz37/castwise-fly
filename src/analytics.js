@@ -1,11 +1,19 @@
-// Lightweight first-party analytics (Firestore only — no third-party trackers).
-// Writes: stats/{YYYY-MM-DD} counters, presence/{sessionId} heartbeat, events/{id} recent feed.
-import { doc, setDoc, deleteDoc, increment, serverTimestamp } from "firebase/firestore";
+// Lightweight first-party analytics — no third-party trackers.
+// Everything goes through /api/track, which writes stats/{YYYY-MM-DD} counters, presence/{sessionId}
+// heartbeats and the events/ feed with the Admin SDK. (Browsers used to write those collections
+// directly, so anyone could fake the dashboard numbers; the Firestore rules now refuse that.)
 
-let DB = null, SID = null, REF = "direct", LANG = "ja", beat = null;
+let ON = false, SID = null, REF = "direct", LANG = "ja", beat = null;
 
-const jstDay = (d = new Date()) => new Date(d.getTime() + 9 * 3600e3).toISOString().slice(0, 10);
-const safe = p => p.catch(e => console.warn("analytics:", e?.message));
+function send(body) {
+  if (!ON || !SID) return;
+  const json = JSON.stringify({ ...body, sid: SID, ref: REF, lang: LANG });
+  try {
+    // keepalive lets the request finish while the page is closing
+    fetch("/api/track", { method: "POST", headers: { "Content-Type": "application/json" }, body: json, keepalive: true })
+      .catch(() => {});
+  } catch { /* ignore */ }
+}
 
 // Referrer hostname, or "" — never throws. Safari's URL parser rejects strings
 // Chrome accepts, and an uncaught throw here killed initAnalytics().
@@ -19,16 +27,17 @@ function refHost() {
   } catch { return ""; }
 }
 
+// `db` is no longer used (kept so callers don't change).
 export function initAnalytics(db, lang = "ja") {
-  if (DB) return;
-  DB = db; LANG = lang;
+  if (ON) return;
+  ON = true; LANG = lang;
   try {
     const q = new URLSearchParams(window.location.search).get("ref");
     if (q) localStorage.setItem("cw_ref", q.slice(0, 24).replace(/[^a-zA-Z0-9_-]/g, ""));
     REF = localStorage.getItem("cw_ref") || refHost() || "direct";
     SID = sessionStorage.getItem("cw_sid");
     if (!SID) {
-      SID = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      SID = (crypto.randomUUID?.() || Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/-/g, "");
       sessionStorage.setItem("cw_sid", SID);
       track("visit");                                   // one per browser session
       if (!localStorage.getItem("cw_seen")) { localStorage.setItem("cw_seen", "1"); track("new_user"); }
@@ -36,23 +45,15 @@ export function initAnalytics(db, lang = "ja") {
   } catch { /* private mode */ }
   heartbeat();
   beat = setInterval(heartbeat, 45000);
-  window.addEventListener("pagehide", () => { clearInterval(beat); if (DB && SID) safe(deleteDoc(doc(DB, "presence", SID))); });
+  window.addEventListener("pagehide", () => { clearInterval(beat); send({ kind: "leave" }); });
 }
 
 function heartbeat() {
-  if (!DB || !SID || document.visibilityState === "hidden") return;
-  safe(setDoc(doc(DB, "presence", SID), { lastSeen: Date.now(), ref: REF, lang: LANG, at: serverTimestamp() }));
+  if (document.visibilityState === "hidden") return;
+  send({ kind: "beat" });
 }
 
-// Counts an event: bumps today's counters and drops a row in the live feed.
-export function track(name, extra = {}) {
-  if (!DB) return;
-  const day = jstDay();
-  // Firestore map keys: no dots/slashes, or the refs breakdown silently vanishes.
-  const key = (REF || "direct").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40) || "direct";
-  const payload = { [name]: increment(1), day, updatedAt: serverTimestamp() };
-  if (name === "visit") payload.refs = { [key]: increment(1) };
-  safe(setDoc(doc(DB, "stats", day), payload, { merge: true }));
-  safe(setDoc(doc(DB, "events", `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
-    { name, ref: REF, lang: LANG, t: Date.now(), ...extra }));
+// Counts an event: the server bumps today's counter and adds a row to the live feed.
+export function track(name) {
+  send({ kind: "event", name });
 }

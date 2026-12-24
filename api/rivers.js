@@ -11,12 +11,7 @@ const MIRRORS = [
   "https://overpass.kumi.systems/api/interpreter",
 ];
 
-// Per-mirror timeout. Mirrors are queried in parallel (not one-by-one), so a slow
-// or rate-limited mirror (overpass-api.de in particular) no longer eats the whole
-// request budget — we just take whichever mirror answers first. This was the main
-// cause of intermittent "river data unavailable" results far from Japan/Europe
-// (e.g. Puerto Rico), where the first mirror in the old sequential list would often
-// stall for its full timeout before the next one was even tried.
+// Per-mirror timeout. See firstMirror() for how mirrors are tried.
 const MIRROR_TIMEOUT_MS = 12000;
 
 function tileBBox(z, x, y) {
@@ -26,9 +21,11 @@ function tileBBox(z, x, y) {
   return [lat(y + 1), lon(x), lat(y), lon(x + 1)]; // s, w, n, e
 }
 
-async function queryMirror(url, q) {
+async function queryMirror(url, q, signal) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), MIRROR_TIMEOUT_MS);
+  const stop = () => ctrl.abort();
+  signal.addEventListener("abort", stop);
   try {
     const r = await fetch(url, {
       method: "POST",
@@ -40,7 +37,34 @@ async function queryMirror(url, q) {
     return await r.json();
   } finally {
     clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
   }
+}
+
+// Hedged requests: ask the first mirror, and only if it hasn't answered within HEDGE_MS (or has
+// failed) ask the next one, and so on. The first good answer wins and the others are cancelled.
+// The old version hit all three mirrors for every tile, tripling the load on volunteer-run
+// servers (and the risk of being rate-limited or banned by them).
+const HEDGE_MS = 2500;
+function firstMirror(q) {
+  const done = new AbortController();
+  return new Promise((resolve, reject) => {
+    let started = 0, failed = 0, timer = null;
+    const next = () => {
+      clearTimeout(timer);
+      if (done.signal.aborted || started >= MIRRORS.length) return;
+      const url = MIRRORS[started++];
+      queryMirror(url, q, done.signal).then(
+        data => { if (!done.signal.aborted) { done.abort(); clearTimeout(timer); resolve(data); } },
+        err => {
+          if (done.signal.aborted) return;
+          console.warn("overpass mirror failed", url, err?.message);
+          if (++failed === MIRRORS.length) { clearTimeout(timer); reject(err); } else next();
+        });
+      if (started < MIRRORS.length) timer = setTimeout(next, HEDGE_MS);
+    };
+    next();
+  });
 }
 
 export default async function handler(req, res) {
@@ -53,17 +77,8 @@ export default async function handler(req, res) {
   const [s, w, n, e] = tileBBox(z, x, y).map(v => v.toFixed(5));
   const q = `[out:json][timeout:25];way["waterway"~"^(${types})$"](${s},${w},${n},${e});out geom qt;`;
 
-  // Race all mirrors at once; use the first one that succeeds instead of walking
-  // them one at a time, so one slow/overloaded mirror can't stall the others.
-  const attempts = MIRRORS.map(url =>
-    queryMirror(url, q).catch(err => {
-      console.warn("overpass mirror failed", url, err?.message);
-      throw err;
-    })
-  );
-
   try {
-    const data = await Promise.any(attempts);
+    const data = await firstMirror(q);
     const ways = (data.elements || [])
       .filter(el => el.geometry && el.geometry.length > 1)
       .map(el => ({

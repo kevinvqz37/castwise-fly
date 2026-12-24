@@ -25,11 +25,17 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Community feed. Anyone (logged in or not) can post, but a post can't claim to belong
-    // to another account, and can't arrive with fake likes / ratings. After posting, only the
-    // species name can be corrected — and only by the owner when the post has an owner.
+    // Community feed. Posting needs a signed-in angler (the app asks signed-out users to log in),
+    // the post must belong to that account, and it can't arrive with fake likes / ratings.
+    // After posting, only the species name can be corrected, and only by the post's owner.
+    // Older posts made while signed out have no owner and can no longer be edited by anyone.
     function str(v, n) { return v == null || (v is string && v.size() <= n); }
     function num(v) { return v == null || v is number; }
+    // A photo link must point into this project's own Storage bucket.
+    function photoUrl(v) { return v == null || (v is string && v.size() <= 600
+      && v.matches('^https://firebasestorage[.]googleapis[.]com/v0/b/castwise-fly[.]firebasestorage[.]app/o/.*')); }
+    // Public posts may only carry a location rounded to 2 decimals (~1 km), never the exact GPS fix.
+    function coarse(v) { return v == null || (v is number && math.abs(v * 100 - math.round(v * 100)) < 0.000001); }
     match /catches/{id} {
       allow read: if true;
       allow create: if request.resource.data.size() < 40
@@ -38,48 +44,55 @@ service cloud.firestore {
         && str(request.resource.data.get('location', null), 200)
         && str(request.resource.data.get('notes', null), 2000)
         && str(request.resource.data.get('weight', null), 40)
-        && num(request.resource.data.get('lat', null)) && num(request.resource.data.get('lng', null))
+        && coarse(request.resource.data.get('lat', null)) && coarse(request.resource.data.get('lng', null))
+        && photoUrl(request.resource.data.get('photoURL', null))
+        && str(request.resource.data.get('photoBase64', null), 400000)
         && request.resource.data.get('likes', 0) == 0
         && request.resource.data.get('rating', 0) == 0
         && request.resource.data.get('comments', []).size() == 0
-        && (request.resource.data.get('ownerUid', null) == null
-            || (request.auth != null && request.resource.data.ownerUid == request.auth.uid));
+        && request.auth != null && request.resource.data.get('ownerUid', null) == request.auth.uid;
       allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fish'])
         && request.resource.data.fish is string && request.resource.data.fish.size() > 0 && request.resource.data.fish.size() <= 80
-        && (resource.data.get('ownerUid', null) == null
-            || (request.auth != null && resource.data.ownerUid == request.auth.uid));
+        && request.auth != null && resource.data.get('ownerUid', null) == request.auth.uid;
     }
 
     // Tournament entries — open to any signed-in angler during the launch period (was: isPro() only)
+    // Only the fields the app writes, a sane weight (kg) and a server timestamp. In particular an
+    // entry can't arrive marked "verified" or with a made-up weight like 9999 to top the board.
+    // The weight itself is still self-reported: check the top entries' photo + GPS before prizes.
     match /tournamentSubmissions/{id} {
       allow read: if true;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid
-        && !request.resource.data.keys().hasAny(['verification', 'lat', 'lng', 'photoLat', 'photoLng', 'deviceLat', 'deviceLng']);
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['tournamentId', 'userId', 'userName', 'avatar', 'species',
+             'weight', 'weightNum', 'photoURL', 'photoBase64', 'createdAt', 'submittedAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.tournamentId is string && request.resource.data.tournamentId.size() <= 60
+        && str(request.resource.data.get('userName', null), 60)
+        && str(request.resource.data.get('avatar', null), 16)
+        && request.resource.data.species is string && request.resource.data.species.size() > 0 && request.resource.data.species.size() <= 80
+        && request.resource.data.weight is string && request.resource.data.weight.size() <= 40
+        && request.resource.data.weightNum is number
+        && request.resource.data.weightNum > 0 && request.resource.data.weightNum <= 500
+        && photoUrl(request.resource.data.get('photoURL', null))
+        && str(request.resource.data.get('photoBase64', null), 600000)
+        && (request.resource.data.get('photoURL', null) != null || request.resource.data.get('photoBase64', null) != null)
+        && request.resource.data.submittedAt == request.time;
     }
     // Anti-cheat GPS for each entry — private to the angler; the server reads it with the admin SDK.
+    // Filed under the entry's id, so it can only belong to an entry of the same angler.
     match /tournamentVerifications/{id} {
       allow read: if request.auth != null && resource.data.userId == request.auth.uid;
-      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid
+        && request.resource.data.submissionId == id
+        && get(/databases/$(database)/documents/tournamentSubmissions/$(id)).data.userId == request.auth.uid;
     }
 
-    // Analytics counters — written by the app, read only by the server (admin SDK)
-    match /stats/{day} {
-      allow read: if false;
-      allow create, update: if day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') && request.resource.data.size() < 300;
-      allow delete: if false;
-    }
-    match /presence/{sid} {
-      allow read: if false;
-      allow create, update: if sid.size() <= 64
-        && request.resource.data.keys().hasOnly(['lastSeen', 'ref', 'lang', 'at'])
-        && sid.size() > 0;
-      allow delete: if true;
-    }
-    match /events/{id} {
-      allow read: if false;
-      allow create: if request.resource.data.size() < 20;
-      allow update, delete: if false;
-    }
+    // Analytics counters, live presence and the events feed are written only by /api/track and
+    // read only by /api/stats (both Admin SDK). Browsers used to write them directly, which let
+    // anyone fake or wipe the owner dashboard's numbers.
+    match /stats/{day} { allow read, write: if false; }
+    match /presence/{sid} { allow read, write: if false; }
+    match /events/{id} { allow read, write: if false; }
 
     // Live anglers map — location is rounded to ~1 km by the app. One doc per signed-in angler,
     // keyed by their login id: nobody can post or remove a dot for someone else.
@@ -89,6 +102,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['lat', 'lng', 'display', 'updatedAt', 'userId'])
         && request.resource.data.userId == id
         && request.resource.data.lat is number && request.resource.data.lng is number
+        && coarse(request.resource.data.lat) && coarse(request.resource.data.lng)
         && str(request.resource.data.get('display', null), 80);
       allow delete: if request.auth != null && request.auth.uid == id;
     }

@@ -11,7 +11,9 @@ export default defineConfig({
         // returning visitors re-download only the app chunk after a deploy.
         codeSplitting: {
           groups: [
-            { name: 'vendor-data', test: /node_modules[\\/](@firebase|firebase)[\\/]/ },
+            // firebase/storage is loaded only when someone posts a photo (see uploadPhoto in App.jsx),
+            // so keep it out of the vendor chunk that every visitor downloads.
+            { name: 'vendor-data', test: /node_modules[\\/](@firebase[\\/](?!storage)|firebase[\\/](?!storage))/ },
             { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
           ],
         },

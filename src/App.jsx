@@ -75,6 +75,23 @@ const firebaseApp = initializeApp(firebaseConfig);
 const db = getFirestore(firebaseApp);
 const auth = getAuth(firebaseApp);
 
+// Puts a photo (JPEG data URL) in Firebase Storage and returns its download URL, or null when
+// that fails (Storage not enabled, signed out, offline...) so the caller can fall back to
+// embedding the photo in the Firestore doc as before. Photos used to be embedded always, which
+// made the community feed download ~5–10 MB. firebase/storage loads only when first needed.
+async function uploadPhoto(dataUrl, path) {
+  if (!dataUrl || !auth.currentUser) return null;
+  try {
+    const { getStorage, ref, uploadString, getDownloadURL } = await import("firebase/storage");
+    const r = ref(getStorage(firebaseApp), path);
+    await uploadString(r, dataUrl, "data_url", { contentType: "image/jpeg", cacheControl: "public, max-age=31536000, immutable" });
+    return await getDownloadURL(r);
+  } catch (e) {
+    console.warn("Photo upload failed, embedding instead:", e?.code || e?.message);
+    return null;
+  }
+}
+
 // Auth header for /api/claude (server enforces daily AI quota per account)
 async function claudeHeaders() {
   const h = { "Content-Type": "application/json" };
@@ -1212,6 +1229,16 @@ TOURNAMENTS.forEach(t => { t.status = tournamentStatus(t); });
 // (and switch firestore.rules back to isPro() for tournamentSubmissions/tournamentVerifications).
 const FREE_TOURNAMENT_ENTRY = true;
 
+// "0.8kg" → 0.8, "800g" → 0.8, "2lb" → 0.91. Plain numbers are taken as kg.
+// (Before, "800g" was ranked as 800 kg.)
+function parseWeightKg(text) {
+  const t = String(text || "").toLowerCase().replace(/,/g, ".");
+  const n = parseFloat(t.replace(/[^0-9.]/g, ""));
+  if (!Number.isFinite(n)) return 0;
+  const kg = /kg|キロ/.test(t) ? n : /lb|pound|ポンド/.test(t) ? n * 0.4536 : /g|グラム/.test(t) ? n / 1000 : n;
+  return Math.round(kg * 1000) / 1000;
+}
+
 function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember = false, onUpgrade }) {
   const isPro = isProMember || FREE_TOURNAMENT_ENTRY;
   const [activeTournament, setActiveTournament] = useState(null);
@@ -1321,7 +1348,13 @@ function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember
     if (!photoCheck?.ok) { alert(lang === "ja" ? "写真の確認が完了していません" : lang === "es" ? "La foto no pasó la verificación" : "Photo hasn't passed verification"); return; }
     setSubmitting(true);
     try {
-      const weightNum = parseFloat(submitWeight.replace(/[^0-9.]/g, "")) || 0;
+      const weightNum = parseWeightKg(submitWeight);
+      if (!(weightNum > 0 && weightNum <= 500)) {
+        alert(lang === "ja" ? "重量を正しく入力してください（例：0.8kg、800g）" : lang === "es" ? "Escribe un peso válido (ej. 0.8kg, 800g)" : "Enter a valid weight (e.g. 0.8kg, 800g, 2lb)");
+        setSubmitting(false);
+        return;
+      }
+      const tourneyPhotoURL = await uploadPhoto(tourneyPhoto, `tournaments/${activeTournament.id}/${user.uid}/${Date.now()}.jpg`);
       // The public leaderboard doc carries no location. The anti-cheat GPS check goes in a
       // separate doc only the angler (and the server) can read.
       const subRef = await addDoc(collection(db, "tournamentSubmissions"), {
@@ -1332,10 +1365,9 @@ function TournamentView({ lang, profile, myCatches, user, db, isPro: isProMember
         species: submitSpecies,
         weight: submitWeight,
         weightNum,
-        photoBase64: tourneyPhoto,
+        ...(tourneyPhotoURL ? { photoURL: tourneyPhotoURL } : { photoBase64: tourneyPhoto }),
         createdAt: Date.now(),
         submittedAt: serverTimestamp(),
-        verified: true,
       });
       await setDoc(doc(db, "tournamentVerifications", subRef.id), {
         submissionId: subRef.id, tournamentId: activeTournament.id, userId: user.uid, createdAt: Date.now(),
@@ -2156,7 +2188,6 @@ const SPOT_COORDS = {
   "奥多摩川・白丸":          { lat: 35.793, lng: 139.093 },
   "琵琶湖・南湖":            { lat: 35.100, lng: 135.920 },
   "明石海峡":                { lat: 34.618, lng: 135.012 },
-  "長良川（岐阜）":          { lat: 35.410, lng: 136.720 },
   // Kyushu spots
   "北山湖（佐賀）":          { lat: 33.43,  lng: 130.18 },
   "伊万里湾":                { lat: 33.27,  lng: 129.88 },
@@ -2168,13 +2199,9 @@ const SPOT_COORDS = {
   "今津湾・室見川河口":      { lat: 33.56,  lng: 130.31 },
   "糸島・二丈周辺磯":        { lat: 33.53,  lng: 130.18 },
   "遠賀川（北九州）":        { lat: 33.87,  lng: 130.66 },
-  "長崎・五島列島":          { lat: 32.70,  lng: 128.84 },
-  "長崎・壱岐沖":            { lat: 33.75,  lng: 129.69 },
-  "長崎・野母崎":            { lat: 32.58,  lng: 129.75 },
   "対馬":                    { lat: 34.20,  lng: 129.29 },
   "天草・牛深":              { lat: 32.19,  lng: 130.03 },
   "緑川・加勢川（熊本）":    { lat: 32.73,  lng: 130.72 },
-  "大分・蒲江地磯":          { lat: 32.78,  lng: 132.00 },
   "別府湾・臼杵湾":          { lat: 33.22,  lng: 131.62 },
   "大分・姫島":              { lat: 33.72,  lng: 131.65 },
   "日向灘・延岡沖":          { lat: 32.58,  lng: 131.66 },
@@ -2190,7 +2217,6 @@ const SPOT_COORDS = {
   "十勝川（北海道）":        { lat: 42.80,  lng: 143.10 },
   // Kanto
   "東京湾・竹芝周辺":        { lat: 35.655, lng: 139.763 },
-  "芦ノ湖（神奈川）":        { lat: 35.19,  lng: 139.02 },
   "矢部川（八女）":           { lat: 33.21,  lng: 130.71 },
   "嘉瀬川・大和町（上流）":     { lat: 33.35,  lng: 130.28 },
   "嘉瀬川・佐賀市中流":         { lat: 33.28,  lng: 130.30 },
@@ -2231,7 +2257,6 @@ const SPOT_COORDS = {
   "Humacao Nature Reserve":              { lat: 18.15, lng: -65.77 },
   // Other
   "長良川（岐阜・友釣り）":  { lat: 35.41,  lng: 136.72 },
-  "琵琶湖（滋賀）":          { lat: 35.27,  lng: 136.07 },
 };
 
 const MAP_SPOTS = [
@@ -4673,6 +4698,13 @@ If this is NOT a fish or the image is unclear, return:
 
   async function submitCatch() {
     if (!newCatch.fish) return;
+    // Catches are saved to the community feed, which needs an account (stops anonymous spam).
+    // The form keeps what was typed, so they can submit again right after signing in.
+    if (!user) {
+      alert(lang === "ja" ? "釣果を記録するにはログインしてください（無料）" : lang === "es" ? "Inicia sesión para guardar tu captura (gratis)" : "Please log in to save your catch (it's free)");
+      setShowAuth(true);
+      return;
+    }
     const now = Date.now();
     // Conditions at the moment of logging (time, moon, weather; tide + water temp for sea fish).
     const loggedSpecies = makeSpeciesMatcher(FISH_DATA)(newCatch.fish);
@@ -4705,7 +4737,7 @@ If this is NOT a fish or the image is unclear, return:
     setCatches(p => [entry, ...p]);
 
     // Upload photo to Firebase Storage if present, then save to Firestore
-    async function saveToFirestore(photoURL = null) {
+    async function saveToFirestore(photoURL = null, photoBase64 = null) {
       const firestoreEntry = {
         id: entry.id,
         fish: entry.fish,
@@ -4723,13 +4755,15 @@ If this is NOT a fish or the image is unclear, return:
         likes: 0,
         comments: [],
         rating: 0,
-        verified: !!photoURL,
+        verified: !!(photoURL || photoBase64),
         createdAt: now,
-        photoURL: null,
-        photoBase64: photoURL || null,
+        photoURL: photoURL || null,
+        photoBase64: photoURL ? null : photoBase64 || null,
         // Save GPS if user opted in to sharing
-        lat: (locationSharing && userLocation) ? userLocation.lat : null,
-        lng: (locationSharing && userLocation) ? userLocation.lng : null,
+        // Public post: rounded to ~1 km (the rules reject anything finer) so a catch never
+        // pins down someone's home or exact spot.
+        lat: (locationSharing && userLocation) ? Math.round(userLocation.lat * 100) / 100 : null,
+        lng: (locationSharing && userLocation) ? Math.round(userLocation.lng * 100) / 100 : null,
         locationDisplay: (locationSharing && userLocation) ? userLocation.display : null,
       };
       try {
@@ -4740,8 +4774,9 @@ If this is NOT a fish or the image is unclear, return:
       }
     }
 
-    // Skip Storage entirely — embed base64 directly in Firestore
-    await saveToFirestore(newCatch.photo || null);
+    // Photo goes to Storage; if the upload fails (e.g. Storage not enabled) it's embedded instead.
+    const photoURL = await uploadPhoto(newCatch.photo, `catches/${user.uid}/${now}.jpg`);
+    await saveToFirestore(photoURL, newCatch.photo || null);
 
     setNewCatch({ fish: "", weight: "", location: "", notes: "", photo: null, method: "lure" });
     setPhotoPreview(null);

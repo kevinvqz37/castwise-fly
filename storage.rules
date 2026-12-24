@@ -1,0 +1,21 @@
+rules_version = '2';
+// Photos for catch posts and tournament entries. Public to read (they show in the feed and on the
+// leaderboard); each angler may only add JPEGs under their own login id, up to 1 MB, and can't
+// overwrite or delete them from the app. The app resizes photos to ~800-1024 px first.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function okImage() {
+      return resource == null
+          && request.resource.size < 1024 * 1024
+          && request.resource.contentType == 'image/jpeg';
+    }
+    match /catches/{uid}/{file} {
+      allow read: if true;
+      allow create: if request.auth != null && request.auth.uid == uid && okImage();
+    }
+    match /tournaments/{tid}/{uid}/{file} {
+      allow read: if true;
+      allow create: if request.auth != null && request.auth.uid == uid && okImage();
+    }
+  }
+}
